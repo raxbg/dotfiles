@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Notifications
@@ -111,20 +112,10 @@ PanelWindow {
                     function onExpireTimeoutChanged() { Qt.callLater(card.restartExpiry); }
                 }
 
-                Rectangle {
-                    x: 6
-                    y: 12
-                    width: 3
-                    height: parent.height - 24
-                    radius: 2
-                    color: card.accent
-                }
-
                 ColumnLayout {
                     id: contents
                     anchors.fill: parent
                     anchors.margins: 12
-                    anchors.leftMargin: 16
                     spacing: 6
 
                     RowLayout {
@@ -156,6 +147,26 @@ PanelWindow {
                             color: "#b5bfce"
                             font.family: "JetBrainsMono Nerd Font"
                             font.pixelSize: 11
+                        }
+                        Shape {
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
+                            visible: card.timeout > 0
+
+                            ShapePath {
+                                fillColor: "transparent"
+                                strokeColor: card.accent
+                                strokeWidth: 1.5
+
+                                PathAngleArc {
+                                    centerX: 7
+                                    centerY: 7
+                                    radiusX: 6
+                                    radiusY: 6
+                                    startAngle: -90
+                                    sweepAngle: 360 * card.remaining
+                                }
+                            }
                         }
                         Chip {
                             implicitHeight: 22
@@ -226,18 +237,6 @@ PanelWindow {
                                 Accessible.onPressAction: modelData.invoke()
                                 onClicked: modelData.invoke()
                             }
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 2
-                        visible: card.timeout > 0
-                        color: "#33dcdfe1"
-                        Rectangle {
-                            width: parent.width * card.remaining
-                            height: parent.height
-                            color: card.accent
                         }
                     }
                 }
