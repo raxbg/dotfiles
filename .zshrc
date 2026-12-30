@@ -113,7 +113,11 @@ alias ai="~/.dotfiles/vibecoding/run.sh"
 if [[ -f $HOME/.prod-kubeconfig.yaml ]]; then
     alias kprod="kubectl --kubeconfig ~/.prod-kubeconfig.yaml"
 else
-	alias kprod="echo 'No prod kubeconfig found'"
+    alias kprod="echo 'No prod kubeconfig found'"
+fi
+
+if [[ -f $HOME/.extra-env ]]; then
+    source $HOME/.extra-env
 fi
 
 if [[ "$OSTYPE" == "darwin"* ]]; then

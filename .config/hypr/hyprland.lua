@@ -199,7 +199,13 @@ local function reconcile_topology()
 
     if quickshell_launch_pending then
         quickshell_launch_pending = false
-        hl.exec_cmd("quickshell -n -d")
+        hl.exec_cmd([[zsh -fc '
+            set -a
+            if [ -f "$HOME/.extra-env" ]; then
+                source "$HOME/.extra-env" || exit
+            fi
+            exec quickshell -n -d
+        ']])
     end
 end
 
