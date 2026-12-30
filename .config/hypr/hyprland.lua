@@ -508,6 +508,8 @@ for _, class in ipairs({ "[Ss]potify", "com.github.th_ch.youtube_music" }) do
     hl.window_rule({ match = { class = class }, workspace = "special:players", tile = true })
 end
 
+hl.window_rule({ match = { class = "[Ss]potify" }, scroll_touchpad = 0.1 })
+
 hl.window_rule({
     match = { class = "^chrome-.*", initial_title = "WhatsApp Web" },
     workspace = "special:whatsapp",
