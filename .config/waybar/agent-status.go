@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"html"
 	"log"
@@ -12,13 +13,17 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
+
+const subscribe = `{"subscribe":true}`
 
 type Update struct {
 	ID        string `json:"id"`
 	State     string `json:"state"`
 	Tooltip   string `json:"tooltip"`
 	Workspace string `json:"workspace"`
+	Host      string `json:"host,omitempty"`
 	Todo      struct {
 		Current int `json:"current"`
 		Total   int `json:"total"`
@@ -26,19 +31,18 @@ type Update struct {
 }
 
 type Agent struct {
+	Update
 	connection net.Conn
-	state      string
-	current    int
-	total      int
-	tooltip    string
-	workspace  string
 	number     int
 }
 
 var (
-	mu        sync.Mutex
-	agents    = map[string]Agent{}
-	nextAgent = 1
+	mu              sync.Mutex
+	agents          = map[string]Agent{}
+	peers           = map[net.Conn]chan Update{}
+	nextAgent       = 1
+	upstreamAddress = os.Getenv("AGENT_STATUS_UPSTREAM")
+	hostname, _     = os.Hostname()
 )
 
 func emit() {
@@ -56,20 +60,23 @@ func emit() {
 	tooltips := make([]string, 0, len(items))
 	for _, agent := range items {
 		name := playfulName(agent.number)
-		if agent.workspace != "" {
-			name += " · " + agent.workspace
+		if agent.Host != "" && peers[agent.connection] != nil {
+			name += " @ " + agent.Host
+		}
+		if agent.Workspace != "" {
+			name += " · " + agent.Workspace
 		}
 		progress := ""
-		if agent.total > 0 {
-			progress = fmt.Sprintf(" %d/%d", agent.current, agent.total)
+		if agent.Todo.Total > 0 {
+			progress = fmt.Sprintf(" %d/%d", agent.Todo.Current, agent.Todo.Total)
 		}
-		if agent.state == "ready" {
+		if agent.State == "ready" {
 			text = append(text, fmt.Sprintf(`<span color="#16a34a">✓ %s%s</span>`, html.EscapeString(name), progress))
 		} else {
 			text = append(text, fmt.Sprintf(`<span color="#d97706">● %s%s</span>`, html.EscapeString(name), progress))
 		}
-		if agent.tooltip != "" {
-			tooltips = append(tooltips, fmt.Sprintf("<b>%s</b>\n%s", html.EscapeString(name), agent.tooltip))
+		if agent.Tooltip != "" {
+			tooltips = append(tooltips, fmt.Sprintf("<b>%s</b>\n%s", html.EscapeString(name), agent.Tooltip))
 		}
 	}
 	tooltip := "Agent status"
@@ -90,52 +97,157 @@ func playfulName(number int) string {
 	return name
 }
 
-func handle(connection net.Conn) {
-	defer func() {
-		mu.Lock()
-		for name, agent := range agents {
-			if agent.connection == connection {
-				delete(agents, name)
+func broadcast(source net.Conn, update Update) {
+	for connection, updates := range peers {
+		if connection == source {
+			continue
+		}
+		select {
+		case updates <- update:
+		default:
+			// A stalled peer must reconnect and get fresh state instead of blocking local status.
+			connection.Close()
+		}
+	}
+}
+
+func syncPeer(connection net.Conn, done <-chan struct{}) {
+	updates := make(chan Update, 128)
+	mu.Lock()
+	peers[connection] = updates
+	current := make([]Update, 0, len(agents))
+	for _, agent := range agents {
+		if agent.connection != connection {
+			current = append(current, agent.Update)
+		}
+	}
+	mu.Unlock()
+
+	go func() {
+		defer connection.Close()
+		encoder := json.NewEncoder(connection)
+		send := func(update Update) error {
+			connection.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			return encoder.Encode(update)
+		}
+		for _, update := range current {
+			if err := send(update); err != nil {
+				return
 			}
 		}
-		emit()
-		mu.Unlock()
+		for {
+			select {
+			case <-done:
+				return
+			case update := <-updates:
+				if err := send(update); err != nil {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func handle(connection net.Conn, upstream bool) {
+	done := make(chan struct{})
+	defer func() {
+		close(done)
 		connection.Close()
+		mu.Lock()
+		delete(peers, connection)
+		removed := false
+		for id, agent := range agents {
+			if agent.connection == connection {
+				delete(agents, id)
+				broadcast(connection, Update{ID: id, State: "gone"})
+				removed = true
+			}
+		}
+		if removed {
+			emit()
+		}
+		mu.Unlock()
 	}()
 
 	scanner := bufio.NewScanner(connection)
-	scanner.Buffer(make([]byte, 1024), 8192)
+	scanner.Buffer(make([]byte, 1024), 64*1024)
+	_, tcp := connection.(*net.TCPConn)
+	if tcp && !upstream {
+		connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+	}
+	peer := upstream
+	if upstream {
+		connection.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := fmt.Fprintln(connection, subscribe); err != nil || !scanner.Scan() || scanner.Text() != subscribe {
+			return
+		}
+		connection.SetDeadline(time.Time{})
+		syncPeer(connection, done)
+	}
+
+	canSubscribe := !upstream && upstreamAddress == ""
 	for scanner.Scan() {
+		if canSubscribe && scanner.Text() == subscribe {
+			connection.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := fmt.Fprintln(connection, subscribe); err != nil {
+				return
+			}
+			connection.SetReadDeadline(time.Time{})
+			peer = true
+			canSubscribe = false
+			syncPeer(connection, done)
+			continue
+		}
+		canSubscribe = false
+		if tcp && !peer {
+			return
+		}
+
 		var update Update
 		if json.Unmarshal(scanner.Bytes(), &update) != nil {
 			continue
 		}
 		update.ID = strings.TrimSpace(update.ID)
-		if update.ID == "" || len(update.ID) > 200 || len(update.Tooltip) > 8000 || len(update.Workspace) > 200 || (update.State != "running" && update.State != "ready" && update.State != "gone") || update.Todo.Current < 0 || update.Todo.Total < update.Todo.Current {
+		if update.ID == "" || len(update.ID) > 200 || len(update.Tooltip) > 8000 || len(update.Workspace) > 200 || len(update.Host) > 255 || (update.State != "running" && update.State != "ready" && update.State != "gone") || update.Todo.Current < 0 || update.Todo.Total < update.Todo.Current {
 			continue
 		}
+		if !peer {
+			update.Host = hostname
+		}
 		mu.Lock()
+		agent, exists := agents[update.ID]
 		if update.State == "gone" {
-			delete(agents, update.ID)
+			if exists && agent.connection == connection {
+				delete(agents, update.ID)
+				broadcast(connection, update)
+			}
 		} else {
 			number := nextAgent
-			workspace := update.Workspace
-			if agent, ok := agents[update.ID]; ok {
+			if exists {
 				number = agent.number
-				if workspace == "" {
-					workspace = agent.workspace
+				if update.Workspace == "" {
+					update.Workspace = agent.Workspace
 				}
 			} else {
 				nextAgent++
 			}
-			agents[update.ID] = Agent{connection: connection, state: update.State, current: update.Todo.Current, total: update.Todo.Total, tooltip: update.Tooltip, workspace: workspace, number: number}
+			agents[update.ID] = Agent{Update: update, connection: connection, number: number}
+			broadcast(connection, update)
 		}
 		emit()
 		mu.Unlock()
 	}
 }
 
-func main() {
+func listen(address string) net.Listener {
+	if address != "" {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			log.Fatal(err)
+		}
+		return listener
+	}
+
 	runtime := os.Getenv("XDG_RUNTIME_DIR")
 	if runtime == "" {
 		log.Fatal("XDG_RUNTIME_DIR is required")
@@ -153,20 +265,42 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer os.Remove(path)
 	if err := os.Chmod(path, 0600); err != nil {
 		log.Fatal(err)
 	}
+	return listener
+}
+
+func main() {
+	address := flag.String("address", "", "TCP listen address for the hub (host:port); defaults to the local Unix socket")
+	flag.Parse()
+	listener := listen(*address)
+	defer listener.Close()
 
 	mu.Lock()
 	emit()
 	mu.Unlock()
+	if upstreamAddress != "" {
+		network := "unix"
+		if _, _, err := net.SplitHostPort(upstreamAddress); err == nil && !filepath.IsAbs(upstreamAddress) {
+			network = "tcp"
+		}
+		go func() {
+			for {
+				connection, err := net.DialTimeout(network, upstreamAddress, time.Second)
+				if err == nil {
+					handle(connection, true)
+				}
+				time.Sleep(time.Second)
+			}
+		}()
+	}
 	for {
 		connection, err := listener.Accept()
 		if err != nil {
 			log.Print(err)
 			continue
 		}
-		go handle(connection)
+		go handle(connection, false)
 	}
 }

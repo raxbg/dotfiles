@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
 import { basename, join } from "node:path"
 import { Plugin } from "@opencode/plugin"
+import { AgentStatus } from "./rpc.js"
 
 type Session = {
   title: string
@@ -18,27 +19,37 @@ async function setup(ctx: Plugin.Context) {
   const workspace = (process.env.OPENCODE_WORKSPACE ?? basename(ctx.location.directory)).slice(0, 200)
   const id = randomUUID()
   const sessions = new Map<string, Session>()
+  const terminals = new Map<string, ReturnType<typeof setTimeout>>()
   let socket: Socket | undefined
   let connected = false
   let retry: ReturnType<typeof setTimeout> | undefined
 
   const publish = () => {
+    if (!connected) return
     const active = [...sessions.values()].filter((session) => session.state === "running")
+    if (!active.length && !terminals.size) {
+      socket?.write(`${JSON.stringify({ id, state: "gone" })}\n`)
+      return
+    }
     const todos = active.filter((session) => session.todo?.total)
     const todo = todos.length ? { current: todos.reduce((sum, session) => sum + session.todo!.current, 0), total: todos.reduce((sum, session) => sum + session.todo!.total, 0) } : undefined
-    const tooltip = [...sessions.values()].map((session) => {
+    const tooltip = [...sessions.values()].slice(-10).map((session) => {
       const progress = session.todo?.total ? ` ${session.todo.current}/${session.todo.total}` : ""
       const color = session.state === "running" ? "#d97706" : "#16a34a"
       const icon = session.state === "running" ? "●" : "✓"
       return `<span color="${color}">${icon} ${escape(session.title)}${progress}</span>`
     }).join("\n")
-    if (connected) socket?.write(`${JSON.stringify({ id, state: active.length ? "running" : "ready", todo, tooltip, workspace })}\n`)
+    const state = active.length ? "running" : "ready"
+    socket?.write(`${JSON.stringify({ id, state, todo, tooltip, workspace })}\n`)
   }
 
   const touch = (id: string, session: Session) => {
     sessions.delete(id)
     sessions.set(id, session)
-    if (sessions.size > 10) sessions.delete(sessions.keys().next().value!)
+    if (sessions.size > 10) {
+      const oldestReady = [...sessions].find(([, tracked]) => tracked.state === "ready")
+      if (oldestReady) sessions.delete(oldestReady[0])
+    }
     publish()
   }
 
@@ -58,6 +69,25 @@ async function setup(ctx: Plugin.Context) {
     })
   }
 
+  await ctx.rpc.register(AgentStatus, {
+    async presence(input) {
+      const { id, present } = input as { id: string; present: boolean }
+      const previous = terminals.get(id)
+      clearTimeout(previous)
+      if (present) {
+        // Expire clients that close without a chance to send their final update.
+        terminals.set(id, setTimeout(() => {
+          terminals.delete(id)
+          publish()
+        }, 15_000).unref())
+        if (!previous) publish()
+      } else if (terminals.delete(id)) {
+        publish()
+      }
+      return {}
+    },
+  })
+
   // V2 has no public todo.updated event.
   await ctx.tool.hook("execute.after", ({ tool, status, sessionID, input }) => {
     if (tool !== "todowrite" || status !== "completed") return
@@ -73,19 +103,26 @@ async function setup(ctx: Plugin.Context) {
   connect()
   void (async () => {
     for await (const event of ctx.event.subscribe({
-      types: ["session.created", "session.renamed", "session.status", "session.idle", "session.deleted"],
+      types: ["session.created", "session.renamed", "session.deleted", "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"],
       signal: controller.signal,
     })) {
       const { sessionID } = event.data
-      // Rename and delete events can omit the location; only apply those to tracked sessions.
-      if (event.location ? event.location.directory !== ctx.location.directory || event.location.workspaceID !== ctx.location.workspaceID : !sessions.has(sessionID)) continue
-      const session = sessions.get(sessionID) ?? { title: "Untitled session", state: "ready" as const }
+      const tracked = sessions.get(sessionID)
+      let location = event.location ?? (event.type === "session.created" ? event.data.location : undefined)
+      let title = tracked?.title
+      if (event.type === "session.execution.started" && (!location || !title)) {
+        const session = await ctx.session.get({ sessionID }, { signal: controller.signal }).catch(() => undefined)
+        location ??= session?.location
+        title ??= session?.title?.slice(0, 200)
+      }
+      if (location ? location.directory !== ctx.location.directory || location.workspaceID !== ctx.location.workspaceID : !tracked) continue
+      const session = tracked ?? { title: title || "Untitled session", state: "ready" as const }
       if (event.type === "session.created" || event.type === "session.renamed") {
         touch(sessionID, { ...session, title: event.data.title?.slice(0, 200) || "Untitled session" })
       } else if (event.type === "session.deleted") {
         if (sessions.delete(sessionID)) publish()
       } else {
-        touch(sessionID, { ...session, state: event.type === "session.status" && event.data.status.type !== "idle" ? "running" : "ready" })
+        touch(sessionID, { ...session, state: event.type === "session.execution.started" ? "running" : "ready" })
       }
     }
   })().catch((error) => { if (!controller.signal.aborted) console.error("agent-status event stream failed", error) })
@@ -93,6 +130,7 @@ async function setup(ctx: Plugin.Context) {
   return () => {
     controller.abort()
     clearTimeout(retry)
+    for (const timeout of terminals.values()) clearTimeout(timeout)
     socket?.destroy()
     socket = undefined
   }
