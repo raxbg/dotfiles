@@ -15,7 +15,8 @@ PopupWindow {
         const command = ["env", "OPENCODE_PASSWORD=opencode", "alacritty", "-e", "sh", "-c",
             'opencode "$@" || { status=$?; printf "\\nOpenCode exited with status %s. Press Enter to close. " "$status"; read -r _; exit "$status"; }',
             "opencode", "--server", agent.address, "--continue"];
-        if (agent.directory)
+        // Use the container's startup project because the client can reject paths that only exist in the container.
+        if (agent.directory && !agent.containerName)
             command.push(agent.directory);
         Quickshell.execDetached(command);
         visible = false;
