@@ -119,17 +119,17 @@ if [ "$INPLACE_MODE" = false ] && git rev-parse --git-dir > /dev/null 2>&1; then
     # Mount the worktree to /home/node/project, adjusting source path for subdirectory context
     if [ "$CURRENT_REL_PATH" != "." ]; then
         # When in a subdirectory, mount the subdirectory directly
-        PROJECT_MOUNT="$WORKTREE_DIR/$CURRENT_REL_PATH:/home/node/project"
+        PROJECT_DIR="$WORKTREE_DIR/$CURRENT_REL_PATH"
         echo "📁 Preserving subdirectory context: $CURRENT_REL_PATH"
     else
         # When at repo root, mount the entire worktree
-        PROJECT_MOUNT="$WORKTREE_DIR:/home/node/project"
+        PROJECT_DIR="$WORKTREE_DIR"
     fi
 else
-    PROJECT_MOUNT="$(pwd):/home/node/project"
+    PROJECT_DIR="$SOURCE_DIR"
 fi
 
-PROJECT_MOUNT="$PROJECT_MOUNT/$WORKTREE_NAME"
+PROJECT_MOUNT="$PROJECT_DIR:/home/node/project/$WORKTREE_NAME"
 
 # Get the absolute path of the script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -206,6 +206,40 @@ start_bridge() {
   ) >/dev/null 2>&1 &
 }
 
+# Keep the host port when Docker removes and recreates the container.
+project_port() {
+  local mode="$1"
+  local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/opencode/docker-ports"
+  local project key checksum offset port slot owner
+  project=$(cd -- "$PROJECT_DIR" && pwd -P) || return 1
+  key="$project/$mode"
+  checksum=$(printf '%s' "$key" | cksum) || return 1
+  mkdir -p -- "$state_dir" || return 1
+
+  # Keep claims after shutdown so another project cannot take a saved port.
+  for ((offset = 0; offset < 10000; offset++)); do
+    port=$((20000 + (${checksum%% *} + offset) % 10000))
+    slot="$state_dir/$port"
+    if ! owner=$(readlink "$slot"); then
+      # Creating the link is atomic across simultaneous launches.
+      if ln -sn -- "$key" "$slot" 2>/dev/null; then
+        owner="$key"
+      else
+        owner=$(readlink "$slot") || {
+          echo "Unable to reserve OpenCode host port $port in $state_dir" >&2
+          return 1
+        }
+      fi
+    fi
+    if [ "$owner" = "$key" ]; then
+      printf '%s\n' "$port"
+      return 0
+    fi
+  done
+  echo "No OpenCode host ports left in $state_dir" >&2
+  return 1
+}
+
 # Build the docker command array
 build_docker_command() {
   docker run --rm --user 0:0 --entrypoint /bin/sh \
@@ -227,7 +261,9 @@ build_docker_command() {
   else
     docker_cmd+=(-it)
   fi
-  docker_cmd+=(-p "$SERVER_PORT")
+  local host_port
+  host_port=$(project_port "$mode") || return 1
+  docker_cmd+=(-p "$host_port:$SERVER_PORT")
   docker_cmd+=(-v "$SHARE_VOLUME_NAME:/home/node/.local/share:rw")
   docker_cmd+=(-v "$PLUGIN_CACHE_VOLUME:/home/node/.cache/opencode:rw")
   docker_cmd+=(-v "$STATE_VOLUME:/home/node/.local/state/opencode:rw")

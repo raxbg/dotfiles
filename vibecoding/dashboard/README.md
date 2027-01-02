@@ -24,7 +24,9 @@ The dashboard can:
 
 ## Connect from another computer
 
-`run.sh` publishes each new container's OpenCode server on a Docker-assigned host port. Open the URL shown in the dashboard from another computer, or find the host port with `docker port <container> 4096/tcp` and use the Docker host's LAN address.
+`run.sh` remembers a host port for each project directory and launch mode (`serve` or terminal). The port stays the same when you recreate the container or reboot the host. Open the URL shown in the dashboard from another device, or find the host port with `docker port <container> 4096/tcp` and use the Docker host's LAN address.
+
+Existing containers keep their Docker-assigned port until you stop and relaunch them. Port assignments are stored under `${XDG_STATE_HOME:-$HOME/.local/state}/opencode/docker-ports`.
 
 If you already have a runner image built with OpenCode v1, rebuild it with `run.sh build` before starting new containers.
 
