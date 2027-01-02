@@ -255,6 +255,7 @@ build_docker_command() {
   docker_cmd+=(-e OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1)
   docker_cmd+=(-e OPENCODE_EXPERIMENTAL_PLAN_MODE=1)
   docker_cmd+=(-e OPENCODE_WORKSPACE="$WORKSPACE_NAME")
+  docker_cmd+=(-e OPENCODE_CONTAINER_NAME="$CONTAINER_NAME")
   if [ -n "$BRIDGE_SOCKET_CONTAINER" ]; then
     docker_cmd+=(-e OPENCODE_BRIDGE_SOCKET="$BRIDGE_SOCKET_CONTAINER")
   fi

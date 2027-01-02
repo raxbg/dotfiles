@@ -2,15 +2,19 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"html"
 	"log"
 	"net"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,12 +23,15 @@ import (
 const subscribe = `{"subscribe":true}`
 
 type Update struct {
-	ID        string `json:"id"`
-	State     string `json:"state"`
-	Tooltip   string `json:"tooltip"`
-	Workspace string `json:"workspace"`
-	Host      string `json:"host,omitempty"`
-	Todo      struct {
+	ID            string `json:"id"`
+	State         string `json:"state"`
+	Tooltip       string `json:"tooltip"`
+	Workspace     string `json:"workspace"`
+	Directory     string `json:"directory,omitempty"`
+	Host          string `json:"host,omitempty"`
+	ContainerName string `json:"containerName,omitempty"`
+	Port          int    `json:"port,omitempty"`
+	Todo          struct {
 		Current int `json:"current"`
 		Total   int `json:"total"`
 	} `json:"todo"`
@@ -34,6 +41,13 @@ type Agent struct {
 	Update
 	connection net.Conn
 	number     int
+	address    string
+}
+
+type AgentMetadata struct {
+	Update
+	Name    string `json:"name"`
+	Address string `json:"address,omitempty"`
 }
 
 var (
@@ -47,7 +61,7 @@ var (
 
 func emit() {
 	if len(agents) == 0 {
-		json.NewEncoder(os.Stdout).Encode(map[string]string{"text": `<span color="#94a3b8">○ agents: none</span>`, "tooltip": "Agent status"})
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"text": `<span color="#94a3b8">○ agents: none</span>`, "tooltip": "Agent status", "agents": []AgentMetadata{}})
 		return
 	}
 
@@ -58,14 +72,22 @@ func emit() {
 	sort.Slice(items, func(i, j int) bool { return items[i].number < items[j].number })
 	text := make([]string, 0, len(items))
 	tooltips := make([]string, 0, len(items))
+	metadata := make([]AgentMetadata, 0, len(items))
 	for _, agent := range items {
+		local := peers[agent.connection] == nil
 		name := playfulName(agent.number)
-		if agent.Host != "" && peers[agent.connection] != nil {
+		if agent.Host != "" && !local {
 			name += " @ " + agent.Host
 		}
 		if agent.Workspace != "" {
 			name += " · " + agent.Workspace
 		}
+		entry := AgentMetadata{Update: agent.Update, Name: name, Address: agent.address}
+		if !local && agent.Port != 0 && agent.Host != "" {
+			address := url.URL{Scheme: "http", Host: net.JoinHostPort(agent.Host, strconv.Itoa(agent.Port))}
+			entry.Address = address.String()
+		}
+		metadata = append(metadata, entry)
 		progress := ""
 		if agent.Todo.Total > 0 {
 			progress = fmt.Sprintf(" %d/%d", agent.Todo.Current, agent.Todo.Total)
@@ -75,15 +97,64 @@ func emit() {
 		} else {
 			text = append(text, fmt.Sprintf(`<span color="#d97706">● %s%s</span>`, html.EscapeString(name), progress))
 		}
-		if agent.Tooltip != "" {
-			tooltips = append(tooltips, fmt.Sprintf("<b>%s</b>\n%s", html.EscapeString(name), agent.Tooltip))
+		details := agent.Tooltip
+		if agent.Port != 0 {
+			if details != "" {
+				details += "\n"
+			}
+			details += fmt.Sprintf("OpenCode port: %d", agent.Port)
+		}
+		if details != "" {
+			tooltips = append(tooltips, fmt.Sprintf("<b>%s</b>\n%s", html.EscapeString(name), details))
 		}
 	}
 	tooltip := "Agent status"
 	if len(tooltips) > 0 {
 		tooltip = strings.Join(tooltips, "\n\n")
 	}
-	json.NewEncoder(os.Stdout).Encode(map[string]string{"text": strings.Join(text, " "), "tooltip": tooltip})
+	json.NewEncoder(os.Stdout).Encode(map[string]any{"text": strings.Join(text, " "), "tooltip": tooltip, "agents": metadata})
+}
+
+func resolveAddress(containerName string) (string, int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	if containerName == "" {
+		output, err := exec.CommandContext(ctx, "opencode", "service", "status").Output()
+		if err != nil {
+			return "", 0
+		}
+		address, err := url.Parse(strings.TrimSpace(string(output)))
+		if err != nil || address.Scheme != "http" || address.Hostname() == "" || address.User != nil {
+			return "", 0
+		}
+		port := portNumber(address.Port())
+		if port == 0 {
+			return "", 0
+		}
+		return address.String(), port
+	}
+
+	output, err := exec.CommandContext(ctx, "docker", "port", "--", containerName, "4096/tcp").Output()
+	if err != nil {
+		return "", 0
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		if _, value, err := net.SplitHostPort(line); err == nil {
+			if port := portNumber(value); port != 0 {
+				return fmt.Sprintf("http://127.0.0.1:%d", port), port
+			}
+		}
+	}
+	return "", 0
+}
+
+func portNumber(value string) int {
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return 0
+	}
+	return port
 }
 
 func playfulName(number int) string {
@@ -186,6 +257,9 @@ func handle(connection net.Conn, upstream bool) {
 	}
 
 	canSubscribe := !upstream && upstreamAddress == ""
+	var resolvedContainer string
+	var resolvedAddress string
+	var resolvedPort int
 	for scanner.Scan() {
 		if canSubscribe && scanner.Text() == subscribe {
 			connection.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -208,11 +282,22 @@ func handle(connection net.Conn, upstream bool) {
 			continue
 		}
 		update.ID = strings.TrimSpace(update.ID)
-		if update.ID == "" || len(update.ID) > 200 || len(update.Tooltip) > 8000 || len(update.Workspace) > 200 || len(update.Host) > 255 || (update.State != "running" && update.State != "ready" && update.State != "gone") || update.Todo.Current < 0 || update.Todo.Total < update.Todo.Current {
+		if update.ID == "" || len(update.ID) > 200 || len(update.Tooltip) > 8000 || len(update.Workspace) > 200 || len(update.Host) > 255 || (update.State != "running" && update.State != "ready" && update.State != "gone") || update.Todo.Current < 0 || update.Todo.Total < update.Todo.Current || update.Port < 0 || update.Port > 65535 {
 			continue
+		}
+		if len(update.Directory) > 4096 || !filepath.IsAbs(update.Directory) {
+			update.Directory = ""
 		}
 		if !peer {
 			update.Host = hostname
+			update.Port = 0
+			if update.State != "gone" {
+				if resolvedPort == 0 || resolvedContainer != update.ContainerName {
+					resolvedContainer = update.ContainerName
+					resolvedAddress, resolvedPort = resolveAddress(resolvedContainer)
+				}
+				update.Port = resolvedPort
+			}
 		}
 		mu.Lock()
 		agent, exists := agents[update.ID]
@@ -231,7 +316,7 @@ func handle(connection net.Conn, upstream bool) {
 			} else {
 				nextAgent++
 			}
-			agents[update.ID] = Agent{Update: update, connection: connection, number: number}
+			agents[update.ID] = Agent{Update: update, connection: connection, number: number, address: resolvedAddress}
 			broadcast(connection, update)
 		}
 		emit()

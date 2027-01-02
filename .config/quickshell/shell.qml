@@ -47,6 +47,7 @@ ShellRoot {
     property string temperature: ""
     property string agentText: "○ agents: unavailable"
     property string agentTip: "Stop Waybar before starting Quickshell to enable agent status."
+    property var agentMetadata: []
 
     function percent(node) {
         return Math.round(node.volume * 100) + "%";
@@ -212,6 +213,7 @@ ShellRoot {
                     if (typeof update.text === "string" && typeof update.tooltip === "string") {
                         root.agentText = update.text.replace(/<span color="(#[a-fA-F0-9]{6})">/g, '<font color="$1">').replace(/<\/span>/g, "</font>");
                         root.agentTip = update.tooltip.replace(/\n/g, "<br>");
+                        root.agentMetadata = Array.isArray(update.agents) ? update.agents : [];
                     }
                 } catch (error) {
                     console.warn("Invalid agent status JSON:", error);
@@ -220,6 +222,7 @@ ShellRoot {
         }
         onExited: code => {
             root.agentText = "○ agents: unavailable";
+            root.agentMetadata = [];
             if (code !== 0)
                 root.agentTip = "Agent status helper failed to start or exited.";
         }
@@ -347,8 +350,27 @@ ShellRoot {
                     background: "#1adcdfe1"
                     text: root.agentText
                     textFormat: Text.StyledText
-                    tip: root.agentTip
+                    tip: agentPopup.visible ? "" : root.agentTip
                     richTip: true
+                    selected: agentPopup.visible
+                    interactive: true
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "OpenCode instances"
+                    Accessible.onPressAction: agentPopup.visible = !agentPopup.visible
+                    Keys.onPressed: event => {
+                        if ([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)) {
+                            agentPopup.visible = !agentPopup.visible;
+                            event.accepted = true;
+                        }
+                    }
+                    onClicked: agentPopup.visible = !agentPopup.visible
+
+                    AgentPopup {
+                        id: agentPopup
+                        trigger: agentChip
+                        agents: root.agentMetadata
+                    }
                 }
             }
         }

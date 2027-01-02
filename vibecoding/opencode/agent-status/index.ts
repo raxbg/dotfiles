@@ -17,6 +17,7 @@ async function setup(ctx: Plugin.Context) {
   if (!runtime) return
   const socketPath = join(runtime, "waybar-agent-status", "socket")
   const workspace = (process.env.OPENCODE_WORKSPACE ?? basename(ctx.location.directory)).slice(0, 200)
+  const containerName = process.env.OPENCODE_CONTAINER_NAME || undefined
   const id = randomUUID()
   const sessions = new Map<string, Session>()
   const terminals = new Map<string, ReturnType<typeof setTimeout>>()
@@ -40,7 +41,7 @@ async function setup(ctx: Plugin.Context) {
       return `<span color="${color}">${icon} ${escape(session.title)}${progress}</span>`
     }).join("\n")
     const state = active.length ? "running" : "ready"
-    socket?.write(`${JSON.stringify({ id, state, todo, tooltip, workspace })}\n`)
+    socket?.write(`${JSON.stringify({ id, state, todo, tooltip, workspace, containerName, directory: ctx.location.directory })}\n`)
   }
 
   const touch = (id: string, session: Session) => {
