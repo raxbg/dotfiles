@@ -28,6 +28,9 @@ async function setup(ctx: Plugin.Context) {
 
   const workspace = (process.env.OPENCODE_WORKSPACE ?? basename(ctx.location.directory)).slice(0, 200)
   const containerName = process.env.OPENCODE_CONTAINER_NAME || undefined
+  const configuredPort = Number(process.env.AGENT_STATUS_PORT)
+  const advertisedPort = Number.isInteger(configuredPort) && configuredPort > 0 && configuredPort <= 65535
+    ? configuredPort : undefined
   const host = hostname()
   const id = randomUUID()
   const sessions = new Map<string, Session>()
@@ -41,7 +44,7 @@ async function setup(ctx: Plugin.Context) {
   const publish = () => {
     if (!connected) return
     const active = [...sessions.values()].filter((session) => session.state === "running")
-    if (!active.length && !terminals.size) {
+    if (!active.length && !terminals.size && !advertisedPort) {
       socket?.write(`${JSON.stringify({ id, state: "gone" })}\n`)
       return
     }
@@ -54,7 +57,7 @@ async function setup(ctx: Plugin.Context) {
       return `<span color="${color}">${icon} ${escape(session.title)}${progress}</span>`
     }).join("\n")
     const state = active.length ? "running" : "ready"
-    socket?.write(`${JSON.stringify({ id, state, todo, tooltip, workspace, containerName, directory: ctx.location.directory, ...(direct ? { host, port } : {}) })}\n`)
+    socket?.write(`${JSON.stringify({ id, state, todo, tooltip, workspace, containerName, directory: ctx.location.directory, port: advertisedPort ?? port, ...(direct ? { host } : {}) })}\n`)
   }
 
   const touch = (id: string, session: Session) => {
@@ -79,7 +82,7 @@ async function setup(ctx: Plugin.Context) {
       connection.setTimeout(0)
       connected = true
       publish()
-      if (fallback && !containerName) {
+      if (fallback && !containerName && !advertisedPort) {
         execFile("opencode", ["service", "status"], { timeout: 2000 }, (error, output) => {
           if (error || socket !== connection) return
           const value = Number(output.trim().match(/^http:\/\/\S+:(\d+)$/)?.[1])

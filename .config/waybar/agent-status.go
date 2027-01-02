@@ -297,8 +297,12 @@ func handle(connection net.Conn, upstream bool) {
 		}
 		if !peer {
 			update.Host = hostname
-			update.Port = 0
-			if update.State != "gone" {
+			if update.State == "gone" {
+				update.Port = 0
+			} else if update.ContainerName == "" && update.Port != 0 {
+				resolvedAddress = fmt.Sprintf("http://127.0.0.1:%d", update.Port)
+				resolvedPort = 0
+			} else {
 				if resolvedPort == 0 || resolvedContainer != update.ContainerName {
 					resolvedContainer = update.ContainerName
 					resolvedAddress, resolvedPort = resolveAddress(resolvedContainer)
