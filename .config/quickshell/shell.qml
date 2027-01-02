@@ -48,6 +48,15 @@ ShellRoot {
     property string agentText: "○ agents: unavailable"
     property string agentTip: "Stop Waybar before starting Quickshell to enable agent status."
     property var agentMetadata: []
+    property real agentPhase: 0
+
+    NumberAnimation on agentPhase {
+        running: agentChip.visible && root.agentMetadata.length > 0
+        from: 0
+        to: 2 * Math.PI
+        duration: 9600
+        loops: Animation.Infinite
+    }
 
     function percent(node) {
         return Math.round(node.volume * 100) + "%";
@@ -211,7 +220,7 @@ ShellRoot {
                 try {
                     const update = JSON.parse(line);
                     if (typeof update.text === "string" && typeof update.tooltip === "string") {
-                        root.agentText = update.text.replace(/<span color="(#[a-fA-F0-9]{6})">/g, '<font color="$1">').replace(/<\/span>/g, "</font>");
+                        root.agentText = "○ agents: none";
                         root.agentTip = update.tooltip.replace(/\n/g, "<br>");
                         root.agentMetadata = Array.isArray(update.agents) ? update.agents : [];
                     }
@@ -343,15 +352,22 @@ ShellRoot {
                 }
                 Chip {
                     id: agentChip
+                    readonly property int avatarSize: 22
+                    readonly property int avatarSpacing: 3
+                    readonly property int agentCount: root.agentMetadata.length
+                    readonly property real avatarRoom: center.room - clockChip.implicitWidth - 10 - leftPadding - rightPadding
+                    readonly property int shownCount: avatarRoom >= graphicWidth ? agentCount
+                        : Math.max(0, Math.floor((avatarRoom - overflowMetrics.advanceWidth) / (avatarSize + avatarSpacing)))
                     width: Math.max(0, center.width - clockChip.width - 10)
                     visible: width >= 20
                     leftPadding: 12
                     rightPadding: 12
                     background: "#1adcdfe1"
-                    text: root.agentText
-                    textFormat: Text.StyledText
+                    text: agentCount > 0 ? "" : root.agentText
+                    graphicWidth: agentCount * avatarSize + Math.max(0, agentCount - 1) * avatarSpacing
                     tip: agentPopup.visible ? "" : root.agentTip
                     richTip: true
+                    tipContent: agentCount > 0 ? agentTooltip : null
                     selected: agentPopup.visible
                     interactive: true
                     activeFocusOnTab: true
@@ -366,10 +382,50 @@ ShellRoot {
                     }
                     onClicked: agentPopup.visible = !agentPopup.visible
 
+                    TextMetrics {
+                        id: overflowMetrics
+                        font: agentChip.font
+                        text: "+" + agentChip.agentCount
+                    }
+
+                    Component {
+                        id: agentTooltip
+
+                        AgentTooltip {
+                            agents: root.agentMetadata
+                            avatarPhase: root.agentPhase
+                        }
+                    }
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: agentChip.avatarSpacing
+
+                        Repeater {
+                            model: agentChip.shownCount
+                            delegate: AgentAvatar {
+                                required property int index
+                                width: agentChip.avatarSize
+                                height: width
+                                agent: root.agentMetadata[index]
+                                phase: root.agentPhase
+                            }
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: agentChip.shownCount < agentChip.agentCount
+                            text: "+" + (agentChip.agentCount - agentChip.shownCount)
+                            color: agentChip.foreground
+                            font: agentChip.font
+                        }
+                    }
+
                     AgentPopup {
                         id: agentPopup
                         trigger: agentChip
                         agents: root.agentMetadata
+                        avatarPhase: root.agentPhase
                     }
                 }
             }

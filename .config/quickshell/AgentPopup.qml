@@ -10,6 +10,7 @@ PopupWindow {
 
     required property Item trigger
     required property var agents
+    required property real avatarPhase
 
     function connectAgent(agent: var): void {
         const command = ["env", "OPENCODE_PASSWORD=opencode", "alacritty", "-e", "sh", "-c",
@@ -79,12 +80,20 @@ PopupWindow {
                         width: list.width - 12
                         height: list.rowHeight
 
+                        AgentAvatar {
+                            agent: row.modelData
+                            phase: popup.visible ? popup.avatarPhase : 0
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 32
+                        }
+
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
                             Label {
                                 Layout.fillWidth: true
                                 text: row.modelData.name
+                                Accessible.description: row.modelData.state === "running" ? "Working" : "Idle"
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 color: "#dcdfe1"

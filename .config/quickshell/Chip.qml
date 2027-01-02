@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import Quickshell
 
@@ -9,6 +11,7 @@ Item {
     property alias foreground: label.color
     property alias font: label.font
     property alias horizontalAlignment: label.horizontalAlignment
+    property real graphicWidth: 0
     property int leftPadding: 7
     property int rightPadding: 7
     property real leftRadius: 15
@@ -19,13 +22,14 @@ Item {
     readonly property bool hovered: mouse.containsMouse
     property string tip: ""
     property bool richTip: false
+    property Component tipContent
     property bool selected: false
     property bool interactive: false
     property int buttons: Qt.LeftButton
     signal clicked(int button)
     signal wheel(int delta)
 
-    implicitWidth: Math.ceil(label.implicitWidth) + leftPadding + rightPadding
+    implicitWidth: Math.ceil(Math.max(graphicWidth, label.implicitWidth)) + leftPadding + rightPadding
     implicitHeight: 30
     clip: true
 
@@ -96,13 +100,22 @@ Item {
             border.color: "#80dcdfe1"
             radius: 12
 
-            Text {
+            Loader {
                 id: detail
                 anchors.fill: parent
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
                 anchors.topMargin: 12
                 anchors.bottomMargin: 12
+                active: !chip.tipContent || tooltip.visible
+                sourceComponent: chip.tipContent ?? textTip
+            }
+        }
+
+        Component {
+            id: textTip
+
+            Text {
                 text: chip.tip
                 textFormat: chip.richTip ? Text.StyledText : Text.PlainText
                 wrapMode: Text.Wrap

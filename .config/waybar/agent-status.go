@@ -49,6 +49,7 @@ type AgentMetadata struct {
 	Update
 	Name    string `json:"name"`
 	Address string `json:"address,omitempty"`
+	Number  int    `json:"number"`
 }
 
 var (
@@ -83,7 +84,7 @@ func emit() {
 		if agent.Workspace != "" {
 			name += " · " + agent.Workspace
 		}
-		entry := AgentMetadata{Update: agent.Update, Name: name, Address: agent.address}
+		entry := AgentMetadata{Update: agent.Update, Name: name, Address: agent.address, Number: agent.number}
 		if !local && agent.Port != 0 && agent.ConnectIP != nil {
 			address := url.URL{Scheme: "http", Host: net.JoinHostPort(agent.ConnectIP.String(), strconv.Itoa(agent.Port))}
 			entry.Address = address.String()
