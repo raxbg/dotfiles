@@ -29,6 +29,7 @@ type Update struct {
 	Workspace     string `json:"workspace"`
 	Directory     string `json:"directory,omitempty"`
 	Host          string `json:"host,omitempty"`
+	ConnectIP     net.IP `json:"connectIP,omitempty"`
 	ContainerName string `json:"containerName,omitempty"`
 	Port          int    `json:"port,omitempty"`
 	Todo          struct {
@@ -83,8 +84,8 @@ func emit() {
 			name += " · " + agent.Workspace
 		}
 		entry := AgentMetadata{Update: agent.Update, Name: name, Address: agent.address}
-		if !local && agent.Port != 0 && agent.Host != "" {
-			address := url.URL{Scheme: "http", Host: net.JoinHostPort(agent.Host, strconv.Itoa(agent.Port))}
+		if !local && agent.Port != 0 && agent.ConnectIP != nil {
+			address := url.URL{Scheme: "http", Host: net.JoinHostPort(agent.ConnectIP.String(), strconv.Itoa(agent.Port))}
 			entry.Address = address.String()
 		}
 		metadata = append(metadata, entry)
@@ -242,7 +243,7 @@ func handle(connection net.Conn, upstream bool) {
 
 	scanner := bufio.NewScanner(connection)
 	scanner.Buffer(make([]byte, 1024), 64*1024)
-	_, tcp := connection.(*net.TCPConn)
+	remote, tcp := connection.RemoteAddr().(*net.TCPAddr)
 	if tcp && !upstream {
 		connection.SetReadDeadline(time.Now().Add(5 * time.Second))
 	}
@@ -287,6 +288,12 @@ func handle(connection net.Conn, upstream bool) {
 		}
 		if len(update.Directory) > 4096 || !filepath.IsAbs(update.Directory) {
 			update.Directory = ""
+		}
+		if !upstream {
+			update.ConnectIP = nil
+			if tcp {
+				update.ConnectIP = remote.IP
+			}
 		}
 		if !peer {
 			update.Host = hostname
